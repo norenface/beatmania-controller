@@ -13,11 +13,21 @@ class MainActivity : Activity() {
 
     private lateinit var soundPool: SoundPool
     private lateinit var keyDisplayText: TextView
+    private lateinit var controllerView: ControllerView
 
-    // KeyCode → SoundPool の soundId テーブル
     private val soundMap = mutableMapOf<Int, Int>()
 
-    // 表示名テーブル（キーボード + HIDコントローラ共通）
+    // タッチ用: index 0-6 → KEY 1-7, 7 → SCRATCH
+    private val touchRawRes = arrayOf(
+        R.raw.key1, R.raw.key2, R.raw.key3, R.raw.key4,
+        R.raw.key5, R.raw.key6, R.raw.key7, R.raw.scratch
+    )
+    private val touchLabels = arrayOf(
+        "KEY 1", "KEY 2", "KEY 3", "KEY 4",
+        "KEY 5", "KEY 6", "KEY 7", "SCRATCH"
+    )
+
+    // 物理キー用
     private val keyNames = mapOf(
         KeyEvent.KEYCODE_Z             to "KEY 1  [ Z ]",
         KeyEvent.KEYCODE_S             to "KEY 2  [ S ]",
@@ -38,8 +48,6 @@ class MainActivity : Activity() {
         KeyEvent.KEYCODE_BUTTON_SELECT to "SELECT",
         KeyEvent.KEYCODE_BUTTON_START  to "START",
     )
-
-    // キーコード → res/raw リソース ID
     private val keyToRawRes = mapOf(
         KeyEvent.KEYCODE_Z             to R.raw.key1,
         KeyEvent.KEYCODE_S             to R.raw.key2,
@@ -61,20 +69,22 @@ class MainActivity : Activity() {
         KeyEvent.KEYCODE_BUTTON_START  to R.raw.key2,
     )
 
-    // -----------------------------------------------------------------------
+    // res ID → soundPool sound ID（重複ロード防止）
+    private val resSoundMap = mutableMapOf<Int, Int>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
         keyDisplayText = findViewById(R.id.keyDisplayText) as TextView
+        controllerView = findViewById(R.id.controllerView) as ControllerView
 
         requestBluetoothConnectIfNeeded()
         initSoundPool()
+        wireControllerView()
     }
 
     private fun requestBluetoothConnectIfNeeded() {
-        // BLUETOOTH_CONNECT は API 31 (Android 12) で追加
         if (Build.VERSION.SDK_INT >= 31) {
             if (checkSelfPermission("android.permission.BLUETOOTH_CONNECT")
                 != PackageManager.PERMISSION_GRANTED
@@ -91,38 +101,38 @@ class MainActivity : Activity() {
             .build()
 
         soundPool = SoundPool.Builder()
-            .setMaxStreams(8)           // 同時発音数
+            .setMaxStreams(8)
             .setAudioAttributes(audioAttr)
             .build()
 
+        // 全 res ID を重複なくロード
+        val allResIds = (touchRawRes.toList() + keyToRawRes.values).toSet()
+        allResIds.forEach { resId ->
+            resSoundMap[resId] = soundPool.load(this, resId, 1)
+        }
+
+        // 物理キー用マップ
         keyToRawRes.forEach { (keyCode, resId) ->
-            val soundId = soundPool.load(this, resId, 1)
-            soundMap[keyCode] = soundId
+            soundMap[keyCode] = resSoundMap[resId]!!
         }
     }
 
-    // -----------------------------------------------------------------------
-    // HID / キーボード 入力ハンドラ
-    // dispatchKeyEvent はシステムの最上位ルーターなので
-    // Bluetooth HID コントローラの入力も確実にここに届く
-    // -----------------------------------------------------------------------
+    private fun wireControllerView() {
+        controllerView.onAreaPressed = { index ->
+            keyDisplayText.text = touchLabels[index]
+            resSoundMap[touchRawRes[index]]?.let { soundId ->
+                soundPool.play(soundId, 1.0f, 1.0f, 0, 0, 1.0f)
+            }
+        }
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             val keyCode = event.keyCode
             val label = keyNames[keyCode] ?: KeyEvent.keyCodeToString(keyCode)
-
             keyDisplayText.text = label
-
-            // SoundPool.play() は内部的にオーディオレイテンシを最小化する
             soundMap[keyCode]?.let { soundId ->
-                soundPool.play(
-                    soundId,
-                    /* leftVolume  */ 1.0f,
-                    /* rightVolume */ 1.0f,
-                    /* priority    */ 0,
-                    /* loop        */ 0,
-                    /* rate        */ 1.0f
-                )
+                soundPool.play(soundId, 1.0f, 1.0f, 0, 0, 1.0f)
             }
         }
         return super.dispatchKeyEvent(event)
