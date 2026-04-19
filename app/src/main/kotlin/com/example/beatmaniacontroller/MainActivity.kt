@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import android.widget.TextView
+import kotlin.math.abs
 
 class MainActivity : Activity() {
 
@@ -15,19 +16,36 @@ class MainActivity : Activity() {
     private lateinit var keyDisplayText: TextView
     private lateinit var controllerView: ControllerView
 
-    private val soundMap = mutableMapOf<Int, Int>()
+    // Loaded sound IDs by res ID
+    private val loadedSounds = mutableMapOf<Int, Int>()
 
-    // タッチ用: index 0-6 → KEY 1-7, 7 → SCRATCH
-    private val touchRawRes = arrayOf(
-        R.raw.key1, R.raw.key2, R.raw.key3, R.raw.key4,
-        R.raw.key5, R.raw.key6, R.raw.key7, R.raw.scratch
+    // Currently looping music stream (SoundPool stream ID, or -1)
+    private var musicStream = -1
+    // Currently playing scratch stream
+    private var scratchStream = -1
+
+    // Music tracks: touch index (0,2,4,6) → res ID
+    private val musicRes = mapOf(
+        0 to R.raw.key1,   // KEY 1: House 120 BPM
+        2 to R.raw.key3,   // KEY 3: Techno 140 BPM
+        4 to R.raw.key5,   // KEY 5: Hip-hop 90 BPM
+        6 to R.raw.key7    // KEY 7: Drum & Bass 175 BPM
     )
+
+    // DJ sounds: touch index (1,3,5) → res ID
+    private val djRes = mapOf(
+        1 to R.raw.key2,   // KEY 2: Air horn
+        3 to R.raw.key4,   // KEY 4: Riser
+        5 to R.raw.key6    // KEY 6: Cymbal
+    )
+
     private val touchLabels = arrayOf(
-        "KEY 1", "KEY 2", "KEY 3", "KEY 4",
-        "KEY 5", "KEY 6", "KEY 7", "SCRATCH"
+        "KEY 1  ♪ House", "KEY 2  📯 Horn", "KEY 3  ♪ Techno",
+        "KEY 4  🚀 Riser", "KEY 5  ♪ Hip-hop", "KEY 6  🔔 Cymbal",
+        "KEY 7  ♪ DnB", "SCRATCH"
     )
 
-    // 物理キー用
+    // Physical key mapping (keyboard / HID)
     private val keyNames = mapOf(
         KeyEvent.KEYCODE_Z             to "KEY 1  [ Z ]",
         KeyEvent.KEYCODE_S             to "KEY 2  [ S ]",
@@ -48,7 +66,7 @@ class MainActivity : Activity() {
         KeyEvent.KEYCODE_BUTTON_SELECT to "SELECT",
         KeyEvent.KEYCODE_BUTTON_START  to "START",
     )
-    private val keyToRawRes = mapOf(
+    private val keyToRes = mapOf(
         KeyEvent.KEYCODE_Z             to R.raw.key1,
         KeyEvent.KEYCODE_S             to R.raw.key2,
         KeyEvent.KEYCODE_X             to R.raw.key3,
@@ -69,8 +87,12 @@ class MainActivity : Activity() {
         KeyEvent.KEYCODE_BUTTON_START  to R.raw.key2,
     )
 
-    // res ID → soundPool sound ID（重複ロード防止）
-    private val resSoundMap = mutableMapOf<Int, Int>()
+    companion object {
+        private const val SCRATCH_THRESHOLD = 0.4f  // rad/s minimum
+        private const val SCRATCH_MAX_VEL   = 10f   // rad/s → rate 2.0
+    }
+
+    // -------------------------------------------------------------------------
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -85,54 +107,89 @@ class MainActivity : Activity() {
     }
 
     private fun requestBluetoothConnectIfNeeded() {
-        if (Build.VERSION.SDK_INT >= 31) {
-            if (checkSelfPermission("android.permission.BLUETOOTH_CONNECT")
+        if (Build.VERSION.SDK_INT >= 31 &&
+            checkSelfPermission("android.permission.BLUETOOTH_CONNECT")
                 != PackageManager.PERMISSION_GRANTED
-            ) {
-                requestPermissions(arrayOf("android.permission.BLUETOOTH_CONNECT"), 1)
-            }
+        ) {
+            requestPermissions(arrayOf("android.permission.BLUETOOTH_CONNECT"), 1)
         }
     }
 
     private fun initSoundPool() {
-        val audioAttr = AudioAttributes.Builder()
+        val attr = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_GAME)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
 
         soundPool = SoundPool.Builder()
-            .setMaxStreams(8)
-            .setAudioAttributes(audioAttr)
+            .setMaxStreams(10)
+            .setAudioAttributes(attr)
             .build()
 
-        // 全 res ID を重複なくロード
-        val allResIds = (touchRawRes.toList() + keyToRawRes.values).toSet()
-        allResIds.forEach { resId ->
-            resSoundMap[resId] = soundPool.load(this, resId, 1)
-        }
-
-        // 物理キー用マップ
-        keyToRawRes.forEach { (keyCode, resId) ->
-            soundMap[keyCode] = resSoundMap[resId]!!
+        val allRes = (musicRes.values + djRes.values + keyToRes.values +
+                listOf(R.raw.scratch)).toSet()
+        allRes.forEach { resId ->
+            loadedSounds[resId] = soundPool.load(this, resId, 1)
         }
     }
 
     private fun wireControllerView() {
         controllerView.onAreaPressed = { index ->
-            keyDisplayText.text = touchLabels[index]
-            resSoundMap[touchRawRes[index]]?.let { soundId ->
-                soundPool.play(soundId, 1.0f, 1.0f, 0, 0, 1.0f)
+            when {
+                index in musicRes -> {
+                    // Switch music track instantly
+                    if (musicStream != -1) soundPool.stop(musicStream)
+                    musicStream = soundPool.play(
+                        loadedSounds[musicRes[index]]!!, 1f, 1f, 0, -1, 1.0f
+                    )
+                    keyDisplayText.text = touchLabels[index]
+                }
+                index in djRes -> {
+                    // One-shot DJ sound
+                    soundPool.play(loadedSounds[djRes[index]]!!, 1f, 1f, 0, 0, 1.0f)
+                    keyDisplayText.text = touchLabels[index]
+                }
+                // index == 7 (scratch disc): audio handled by onScratchUpdate
             }
+        }
+
+        controllerView.onScratchUpdate = { velocity ->
+            val absVel = abs(velocity)
+            if (absVel < SCRATCH_THRESHOLD) {
+                stopScratch()
+            } else {
+                val scratchId = loadedSounds[R.raw.scratch]
+                if (scratchId != null) {
+                    // Map velocity to playback rate 0.5–2.0
+                    val rate = (0.5f + (absVel / SCRATCH_MAX_VEL) * 1.5f).coerceIn(0.5f, 2.0f)
+                    if (scratchStream == -1) {
+                        scratchStream = soundPool.play(scratchId, 0.85f, 0.85f, 1, -1, rate)
+                    } else {
+                        soundPool.setRate(scratchStream, rate)
+                    }
+                }
+            }
+        }
+
+        controllerView.onScratchEnd = { stopScratch() }
+    }
+
+    private fun stopScratch() {
+        if (scratchStream != -1) {
+            soundPool.stop(scratchStream)
+            scratchStream = -1
         }
     }
 
+    // Physical key / HID input
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             val keyCode = event.keyCode
-            val label = keyNames[keyCode] ?: KeyEvent.keyCodeToString(keyCode)
-            keyDisplayText.text = label
-            soundMap[keyCode]?.let { soundId ->
-                soundPool.play(soundId, 1.0f, 1.0f, 0, 0, 1.0f)
+            keyDisplayText.text = keyNames[keyCode] ?: KeyEvent.keyCodeToString(keyCode)
+            keyToRes[keyCode]?.let { resId ->
+                loadedSounds[resId]?.let { soundId ->
+                    soundPool.play(soundId, 1f, 1f, 0, 0, 1.0f)
+                }
             }
         }
         return super.dispatchKeyEvent(event)
