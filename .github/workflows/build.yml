@@ -29,9 +29,8 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
+      # ubuntu-latest には Android SDK がプリインストール済み (ANDROID_HOME)。
+      # 不足する platform / build-tools は Gradle (AGP) が自動でダウンロードする。
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
