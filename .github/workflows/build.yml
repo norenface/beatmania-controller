@@ -1,0 +1,60 @@
+name: Build Offline Video Editor APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  assemble-debug:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: video-editor
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build debug APK
+        run: |
+          chmod +x ./gradlew
+          ./gradlew assembleDebug --stacktrace --no-daemon
+
+      - name: Verify APK has no network permissions (offline guarantee)
+        run: |
+          APK=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
+          AAPT2=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)aapt2
+          echo "APK: $APK"
+          "$AAPT2" dump permissions "$APK" | tee permissions.txt
+          if grep -E "android.permission.(INTERNET|ACCESS_NETWORK_STATE|ACCESS_WIFI_STATE)" permissions.txt; then
+            echo "::error::Network permission found in APK"
+            exit 1
+          fi
+          echo "OK: no network permissions"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-video-editor-debug-apk
+          path: video-editor/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
