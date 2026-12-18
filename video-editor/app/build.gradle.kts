@@ -22,7 +22,21 @@ android {
         versionName = "1.0.0"
     }
 
+    // 毎回同じ鍵で署名する (CI のたびに鍵が変わると上書きインストールできないため)。
+    // リポジトリに含めた debug 専用の鍵。パスワードは Android 標準の debug 鍵と同じ "android"。
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
